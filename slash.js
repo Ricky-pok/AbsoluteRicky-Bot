@@ -7,7 +7,7 @@ const {
 const { client } = require('./client');
 const { db, stmts } = require('./db');
 const { state, addLog, persistAutomodConfig, persistActiveMute, logAutomodAudit, getLatestAutomodAudit } = require('./state');
-const { parseDuration, formatDuration } = require('./lib');
+const { parseDuration, formatDuration, targetLabel } = require('./lib');
 const { getOrCreateMutedRole, scheduleMuteExpiry } = require('./mutes');
 const { env, MAX_MUTE_MS } = require('./config');
 
@@ -278,63 +278,82 @@ async function slashSubscriptions(i) {
 }
 
 async function slashKick(i) {
-  const target = i.options.getMember('user');
-  if (!target) return i.reply({ content: '❌ User not found in this server.', ...EPHEMERAL });
-  if (!target.kickable) return i.reply({ content: '❌ I cannot kick this user (higher role).', ...EPHEMERAL });
+  const user = i.options.getUser('user');
+  if (!user) return i.reply({ content: '❌ User not found.', ...EPHEMERAL });
+  const member = i.options.getMember('user');
+  const label = targetLabel({ user, id: user.id });
+  if (!member) return i.reply({ content: `❌ **${label}** is not in this server (can't kick who isn't here).`, ...EPHEMERAL });
+  if (!member.kickable) return i.reply({ content: '❌ I cannot kick this user (higher role).', ...EPHEMERAL });
   const reason = i.options.getString('reason') || 'No reason provided';
-  await target.kick(reason);
-  addLog('mod', { action: 'kick', moderator: i.user.tag, moderatorId: i.user.id, target: target.user.tag, targetId: target.id, reason, guild: i.guild.name, guildId: i.guild.id });
-  return i.reply(`✅ **${target.user.tag}** has been kicked. Reason: ${reason}`);
+  await member.kick(reason);
+  addLog('mod', { action: 'kick', moderator: i.user.tag, moderatorId: i.user.id, target: label, targetId: user.id, reason, guild: i.guild.name, guildId: i.guild.id });
+  return i.reply(`✅ **${label}** has been kicked. Reason: ${reason}`);
 }
 
 async function slashBan(i) {
-  const target = i.options.getMember('user');
-  if (!target) return i.reply({ content: '❌ User not found in this server.', ...EPHEMERAL });
-  if (!target.bannable) return i.reply({ content: '❌ I cannot ban this user (higher role).', ...EPHEMERAL });
+  const user = i.options.getUser('user');
+  if (!user) return i.reply({ content: '❌ User not found.', ...EPHEMERAL });
+  const member = i.options.getMember('user');
+  const label = targetLabel({ user, id: user.id });
   const reason = i.options.getString('reason') || 'No reason provided';
-  await target.ban({ reason });
-  addLog('mod', { action: 'ban', moderator: i.user.tag, moderatorId: i.user.id, target: target.user.tag, targetId: target.id, reason, guild: i.guild.name, guildId: i.guild.id });
-  return i.reply(`✅ **${target.user.tag}** has been banned. Reason: ${reason}`);
+  if (member) {
+    if (!member.bannable) return i.reply({ content: '❌ I cannot ban this user (higher role).', ...EPHEMERAL });
+    await member.ban({ reason });
+  } else {
+    try {
+      await i.guild.bans.create(user.id, { reason });
+    } catch (err) {
+      return i.reply({ content: `❌ Failed to ban **${label}**: ${err.message}`, ...EPHEMERAL });
+    }
+  }
+  addLog('mod', { action: 'ban', moderator: i.user.tag, moderatorId: i.user.id, target: label, targetId: user.id, reason, guild: i.guild.name, guildId: i.guild.id });
+  return i.reply(`✅ **${label}** has been banned. Reason: ${reason}`);
 }
 
 async function slashMute(i) {
-  const target = i.options.getMember('user');
-  if (!target) return i.reply({ content: '❌ User not found in this server.', ...EPHEMERAL });
+  const user = i.options.getUser('user');
+  if (!user) return i.reply({ content: '❌ User not found.', ...EPHEMERAL });
+  const member = i.options.getMember('user');
+  const label = targetLabel({ user, id: user.id });
+  if (!member) return i.reply({ content: `❌ **${label}** is not in this server (can't mute who isn't here).`, ...EPHEMERAL });
   await i.deferReply();
   const mutedRole = await getOrCreateMutedRole(i.guild);
-  if (target.roles.cache.has(mutedRole.id)) return i.editReply(`⚠️ **${target.user.tag}** is already muted.`);
+  if (member.roles.cache.has(mutedRole.id)) return i.editReply(`⚠️ **${label}** is already muted.`);
   const durationStr = i.options.getString('duration');
   const rawDur = durationStr ? parseDuration(durationStr) : null;
   const muteDuration = rawDur ? Math.min(rawDur, MAX_MUTE_MS) : null;
   const capped = rawDur && rawDur > MAX_MUTE_MS;
   const reason = i.options.getString('reason') || 'No reason provided';
-  await target.roles.add(mutedRole, reason);
-  if (muteDuration) scheduleMuteExpiry(target, mutedRole, muteDuration);
-  const muteKey = target.id + '_' + i.guild.id;
+  await member.roles.add(mutedRole, reason);
+  if (muteDuration) scheduleMuteExpiry(member, mutedRole, muteDuration);
+  const muteKey = user.id + '_' + i.guild.id;
   const muteInfo = {
     reason, mutedBy: i.user.tag, mutedAt: Date.now(),
     expiresAt: muteDuration ? Date.now() + muteDuration : null,
   };
   state.activeMutes.set(muteKey, muteInfo);
   persistActiveMute(muteKey, muteInfo);
-  addLog('mod', { action: 'mute', moderator: i.user.tag, moderatorId: i.user.id, target: target.user.tag, targetId: target.id, reason, duration: muteDuration ? formatDuration(muteDuration) : 'permanent', guild: i.guild.name, guildId: i.guild.id });
+  addLog('mod', { action: 'mute', moderator: i.user.tag, moderatorId: i.user.id, target: label, targetId: user.id, reason, duration: muteDuration ? formatDuration(muteDuration) : 'permanent', guild: i.guild.name, guildId: i.guild.id });
   const durationNote = muteDuration ? ` Duration: **${formatDuration(muteDuration)}**${capped ? ' *(max 3 months)*' : ''}.` : '';
-  return i.editReply(`🔇 **${target.user.tag}** has been muted.${durationNote} Reason: ${reason}`);
+  return i.editReply(`🔇 **${label}** has been muted.${durationNote} Reason: ${reason}`);
 }
 
 async function slashUnmute(i) {
-  const target = i.options.getMember('user');
-  if (!target) return i.reply({ content: '❌ User not found in this server.', ...EPHEMERAL });
+  const user = i.options.getUser('user');
+  if (!user) return i.reply({ content: '❌ User not found.', ...EPHEMERAL });
+  const member = i.options.getMember('user');
+  const label = targetLabel({ user, id: user.id });
+  if (!member) return i.reply({ content: `❌ **${label}** is not in this server.`, ...EPHEMERAL });
   await i.deferReply();
   const mutedRole = await getOrCreateMutedRole(i.guild);
-  if (!target.roles.cache.has(mutedRole.id)) return i.editReply(`⚠️ **${target.user.tag}** is not muted.`);
-  await target.roles.remove(mutedRole);
-  const key = target.id + '_' + i.guild.id;
+  if (!member.roles.cache.has(mutedRole.id)) return i.editReply(`⚠️ **${label}** is not muted.`);
+  await member.roles.remove(mutedRole);
+  const key = user.id + '_' + i.guild.id;
   if (state.muteTimers.has(key)) { clearTimeout(state.muteTimers.get(key)); state.muteTimers.delete(key); }
   state.activeMutes.delete(key);
   stmts.deleteMute.run(key);
-  addLog('mod', { action: 'unmute', moderator: i.user.tag, moderatorId: i.user.id, target: target.user.tag, targetId: target.id, guild: i.guild.name, guildId: i.guild.id });
-  return i.editReply(`🔊 **${target.user.tag}** has been unmuted.`);
+  addLog('mod', { action: 'unmute', moderator: i.user.tag, moderatorId: i.user.id, target: label, targetId: user.id, guild: i.guild.name, guildId: i.guild.id });
+  return i.editReply(`🔊 **${label}** has been unmuted.`);
 }
 
 async function slashMutes(i) {
