@@ -41,7 +41,8 @@ async function cmdHelp(message) {
       { name: '`$ricky purge [1-50]`',  value: 'Delete up to 50 messages in this channel.',        inline: true },
       { name: '┌ 🛡️  Moderation', value: '​', inline: false },
       { name: '`$ricky kick @user [reason]`',            value: 'Kick a member from the server.',                                                                     inline: false },
-      { name: '`$ricky ban @user [reason]`',             value: 'Ban a member from the server.',                                                                      inline: false },
+      { name: '`$ricky ban @user|<id> [reason]`',        value: 'Ban a member (accepts mention or Discord ID — works even if they already left).',                   inline: false },
+      { name: '`$ricky unban <id> [reason]`',            value: 'Unban a user by Discord ID.',                                                                        inline: false },
       { name: '`$ricky mute @user [duration] [reason]`', value: 'Mute a member. Duration: `30m`, `2h`, `1d`, `3mo` (max 3 months). Omit for permanent.',             inline: false },
       { name: '`$ricky unmute @user`',                   value: 'Remove the mute from a member.',                                                                     inline: false },
       { name: '`$ricky mutes`',                          value: 'List every currently muted member — reason, who muted them, and time remaining.',                    inline: false },
@@ -125,6 +126,26 @@ async function cmdBan(message, args) {
   }
   addLog('mod', { action: 'ban', moderator: message.author.tag, moderatorId: message.author.id, target: label, targetId: id, reason, guild: message.guild.name, guildId: message.guild.id });
   await message.reply(`✅ **${label}** has been banned. Reason: ${reason}`);
+}
+
+async function cmdUnban(message, args) {
+  if (!message.member.permissions.has('BanMembers')) {
+    await message.reply('❌ You do not have permission to unban members.'); return;
+  }
+  const resolved = await resolveUserAndMember(message.guild, args[0]);
+  if (!resolved) { await message.reply('❌ Please provide a valid Discord ID. Usage: `$ricky unban <id> [reason]`'); return; }
+  const { id } = resolved;
+  const label = targetLabel(resolved);
+  const reason = args.slice(1).join(' ') || 'No reason provided';
+  try {
+    await message.guild.bans.remove(id, reason);
+  } catch (err) {
+    if (err.code === 10026) { await message.reply(`⚠️ **${label}** is not banned in this server.`); return; }
+    await message.reply(`❌ Failed to unban **${label}**: ${err.message}`);
+    return;
+  }
+  addLog('mod', { action: 'unban', moderator: message.author.tag, moderatorId: message.author.id, target: label, targetId: id, reason, guild: message.guild.name, guildId: message.guild.id });
+  await message.reply(`🔓 **${label}** has been unbanned. Reason: ${reason}`);
 }
 
 async function cmdMute(message, args) {
@@ -529,6 +550,7 @@ async function dispatchCommand(message, command, args) {
     case 'helpricky':    return cmdHelpRicky(message);
     case 'kick':         return cmdKick(message, args);
     case 'ban':          return cmdBan(message, args);
+    case 'unban':        return cmdUnban(message, args);
     case 'mute':         return cmdMute(message, args);
     case 'unmute':       return cmdUnmute(message, args);
     case 'mutes':        return cmdMutes(message);
