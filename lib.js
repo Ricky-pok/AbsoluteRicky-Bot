@@ -79,8 +79,31 @@ function levenshtein(a, b) {
   return dp[a.length][b.length];
 }
 
+// Resuelve un target de moderación desde una mención (`<@123>`, `<@!123>`) o ID crudo.
+// Devuelve { member, user, id } donde member puede ser null si la persona ya no
+// está en el server (útil para ban). user puede ser null si Discord no reconoce
+// el ID. Devuelve null si el input no se pudo parsear.
+async function resolveUserAndMember(guild, input) {
+  if (!input || typeof input !== 'string') return null;
+  const mention = /^<@!?(\d{15,22})>$/.exec(input.trim());
+  const id = mention ? mention[1] : (/^\d{15,22}$/.test(input.trim()) ? input.trim() : null);
+  if (!id) return null;
+  let member = null, user = null;
+  try { member = await guild.members.fetch(id); user = member.user; } catch { /* no es miembro */ }
+  if (!user) {
+    try { user = await guild.client.users.fetch(id); } catch { /* ID inválido */ }
+  }
+  return { member, user, id };
+}
+
+// Etiqueta a mostrar en reply/log: tag real si Discord lo reconoce, si no el ID.
+function targetLabel({ user, id }) {
+  return user?.tag ? `${user.tag}` : `ID ${id}`;
+}
+
 module.exports = {
   loadJsonArray,
   parseDuration, formatDuration,
   normalizeContent, normalizeDomain, levenshtein,
+  resolveUserAndMember, targetLabel,
 };

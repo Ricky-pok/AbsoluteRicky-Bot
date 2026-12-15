@@ -3,7 +3,7 @@
 const { client } = require('./client');
 const { stmts } = require('./db');
 const { state, addLog, persistAutomodConfig, persistActiveMute, logAutomodAudit, getLatestAutomodAudit, isRateLimited } = require('./state');
-const { parseDuration, formatDuration } = require('./lib');
+const { parseDuration, formatDuration, resolveUserAndMember, targetLabel } = require('./lib');
 const { getOrCreateMutedRole, scheduleMuteExpiry } = require('./mutes');
 const { env, MAX_MUTE_MS } = require('./config');
 
@@ -91,45 +91,62 @@ async function cmdKick(message, args) {
   if (!message.member.permissions.has('KickMembers')) {
     await message.reply('❌ You do not have permission to kick members.'); return;
   }
-  const target = message.mentions.members.first();
-  if (!target) { await message.reply('❌ Please mention a user to kick. Usage: `$ricky kick @user [reason]`'); return; }
-  if (!target.kickable) { await message.reply('❌ I cannot kick this user. They may have a higher role than me.'); return; }
+  const resolved = await resolveUserAndMember(message.guild, args[0]);
+  if (!resolved) { await message.reply('❌ Please mention a user or provide a valid Discord ID. Usage: `$ricky kick @user|<id> [reason]`'); return; }
+  const { member, id } = resolved;
+  const label = targetLabel(resolved);
+  if (!member) { await message.reply(`❌ **${label}** is not in this server (can't kick who isn't here).`); return; }
+  if (!member.kickable) { await message.reply('❌ I cannot kick this user. They may have a higher role than me.'); return; }
   const reason = args.slice(1).join(' ') || 'No reason provided';
-  await target.kick(reason);
-  addLog('mod', { action: 'kick', moderator: message.author.tag, moderatorId: message.author.id, target: target.user.tag, targetId: target.id, reason, guild: message.guild.name, guildId: message.guild.id });
-  await message.reply(`✅ **${target.user.tag}** has been kicked. Reason: ${reason}`);
+  await member.kick(reason);
+  addLog('mod', { action: 'kick', moderator: message.author.tag, moderatorId: message.author.id, target: label, targetId: id, reason, guild: message.guild.name, guildId: message.guild.id });
+  await message.reply(`✅ **${label}** has been kicked. Reason: ${reason}`);
 }
 
 async function cmdBan(message, args) {
   if (!message.member.permissions.has('BanMembers')) {
     await message.reply('❌ You do not have permission to ban members.'); return;
   }
-  const target = message.mentions.members.first();
-  if (!target) { await message.reply('❌ Please mention a user to ban. Usage: `$ricky ban @user [reason]`'); return; }
-  if (!target.bannable) { await message.reply('❌ I cannot ban this user. They may have a higher role than me.'); return; }
+  const resolved = await resolveUserAndMember(message.guild, args[0]);
+  if (!resolved) { await message.reply('❌ Please mention a user or provide a valid Discord ID. Usage: `$ricky ban @user|<id> [reason]`'); return; }
+  const { member, id } = resolved;
+  const label = targetLabel(resolved);
   const reason = args.slice(1).join(' ') || 'No reason provided';
-  await target.ban({ reason });
-  addLog('mod', { action: 'ban', moderator: message.author.tag, moderatorId: message.author.id, target: target.user.tag, targetId: target.id, reason, guild: message.guild.name, guildId: message.guild.id });
-  await message.reply(`✅ **${target.user.tag}** has been banned. Reason: ${reason}`);
+  if (member) {
+    if (!member.bannable) { await message.reply('❌ I cannot ban this user. They may have a higher role than me.'); return; }
+    await member.ban({ reason });
+  } else {
+    try {
+      await message.guild.bans.create(id, { reason });
+    } catch (err) {
+      await message.reply(`❌ Failed to ban **${label}**: ${err.message}`);
+      return;
+    }
+  }
+  addLog('mod', { action: 'ban', moderator: message.author.tag, moderatorId: message.author.id, target: label, targetId: id, reason, guild: message.guild.name, guildId: message.guild.id });
+  await message.reply(`✅ **${label}** has been banned. Reason: ${reason}`);
 }
 
 async function cmdMute(message, args) {
   if (!message.member.permissions.has('ManageRoles')) {
     await message.reply('❌ You do not have permission to mute members.'); return;
   }
-  const target = message.mentions.members.first();
-  if (!target) { await message.reply('❌ Please mention a user to mute. Usage: `$ricky mute @user [reason]`'); return; }
+  const resolved = await resolveUserAndMember(message.guild, args[0]);
+  if (!resolved) { await message.reply('❌ Please mention a user or provide a valid Discord ID. Usage: `$ricky mute @user|<id> [duration] [reason]`'); return; }
+  const { member, id } = resolved;
+  const label = targetLabel(resolved);
+  if (!member) { await message.reply(`❌ **${label}** is not in this server (can't mute who isn't here).`); return; }
   const mutedRole = await getOrCreateMutedRole(message.guild);
-  if (target.roles.cache.has(mutedRole.id)) { await message.reply(`⚠️ **${target.user.tag}** is already muted.`); return; }
+  if (member.roles.cache.has(mutedRole.id)) { await message.reply(`⚠️ **${label}** is already muted.`); return; }
   const durationStr = args[1];
   const rawDur = parseDuration(durationStr);
   const muteDuration = rawDur ? Math.min(rawDur, MAX_MUTE_MS) : null;
   const durCapped = rawDur && rawDur > MAX_MUTE_MS;
   const reasonStart = muteDuration ? 2 : 1;
   const reason = args.slice(reasonStart).join(' ') || 'No reason provided';
-  await target.roles.add(mutedRole, reason);
-  if (muteDuration) scheduleMuteExpiry(target, mutedRole, muteDuration);
-  const muteKey = target.id + '_' + message.guild.id;
+  await member.roles.add(mutedRole, reason);
+  if (muteDuration) scheduleMuteExpiry(member, mutedRole, muteDuration);
+  const muteKey = id + '_' + message.guild.id;
   const muteInfo = {
     reason,
     mutedBy: message.author.tag,
@@ -138,26 +155,29 @@ async function cmdMute(message, args) {
   };
   state.activeMutes.set(muteKey, muteInfo);
   persistActiveMute(muteKey, muteInfo);
-  addLog('mod', { action: 'mute', moderator: message.author.tag, moderatorId: message.author.id, target: target.user.tag, targetId: target.id, reason, duration: muteDuration ? formatDuration(muteDuration) : 'permanent', guild: message.guild.name, guildId: message.guild.id });
+  addLog('mod', { action: 'mute', moderator: message.author.tag, moderatorId: message.author.id, target: label, targetId: id, reason, duration: muteDuration ? formatDuration(muteDuration) : 'permanent', guild: message.guild.name, guildId: message.guild.id });
   const durationNote = muteDuration ? ` Duration: **${formatDuration(muteDuration)}**${durCapped ? ' *(max 3 months)*' : ''}.` : '';
-  await message.reply(`🔇 **${target.user.tag}** has been muted.${durationNote} Reason: ${reason}`);
+  await message.reply(`🔇 **${label}** has been muted.${durationNote} Reason: ${reason}`);
 }
 
-async function cmdUnmute(message) {
+async function cmdUnmute(message, args) {
   if (!message.member.permissions.has('ManageRoles')) {
     await message.reply('❌ You do not have permission to unmute members.'); return;
   }
-  const target = message.mentions.members.first();
-  if (!target) { await message.reply('❌ Please mention a user to unmute. Usage: `$ricky unmute @user`'); return; }
+  const resolved = await resolveUserAndMember(message.guild, args[0]);
+  if (!resolved) { await message.reply('❌ Please mention a user or provide a valid Discord ID. Usage: `$ricky unmute @user|<id>`'); return; }
+  const { member, id } = resolved;
+  const label = targetLabel(resolved);
+  if (!member) { await message.reply(`❌ **${label}** is not in this server.`); return; }
   const mutedRole = await getOrCreateMutedRole(message.guild);
-  if (!target.roles.cache.has(mutedRole.id)) { await message.reply(`⚠️ **${target.user.tag}** is not muted.`); return; }
-  await target.roles.remove(mutedRole);
-  const unmuteKey = target.id + '_' + message.guild.id;
+  if (!member.roles.cache.has(mutedRole.id)) { await message.reply(`⚠️ **${label}** is not muted.`); return; }
+  await member.roles.remove(mutedRole);
+  const unmuteKey = id + '_' + message.guild.id;
   if (state.muteTimers.has(unmuteKey)) { clearTimeout(state.muteTimers.get(unmuteKey)); state.muteTimers.delete(unmuteKey); }
   state.activeMutes.delete(unmuteKey);
   stmts.deleteMute.run(unmuteKey);
-  addLog('mod', { action: 'unmute', moderator: message.author.tag, moderatorId: message.author.id, target: target.user.tag, targetId: target.id, guild: message.guild.name, guildId: message.guild.id });
-  await message.reply(`🔊 **${target.user.tag}** has been unmuted.`);
+  addLog('mod', { action: 'unmute', moderator: message.author.tag, moderatorId: message.author.id, target: label, targetId: id, guild: message.guild.name, guildId: message.guild.id });
+  await message.reply(`🔊 **${label}** has been unmuted.`);
 }
 
 async function cmdMutes(message) {
@@ -510,7 +530,7 @@ async function dispatchCommand(message, command, args) {
     case 'kick':         return cmdKick(message, args);
     case 'ban':          return cmdBan(message, args);
     case 'mute':         return cmdMute(message, args);
-    case 'unmute':       return cmdUnmute(message);
+    case 'unmute':       return cmdUnmute(message, args);
     case 'mutes':        return cmdMutes(message);
     case 'logs':         return cmdLogs(message, args);
     case 'avatar': case 'av': return cmdAvatar(message);
