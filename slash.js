@@ -77,6 +77,10 @@ const commandDefs = [
     .addUserOption(o => o.setName('user').setDescription('Target').setRequired(true))
     .addStringOption(o => o.setName('reason').setDescription('Reason'))
     .setDefaultMemberPermissions(PermissionFlagsBits.BanMembers),
+  new SlashCommandBuilder().setName('unban').setDescription('Unban a user by Discord ID')
+    .addStringOption(o => o.setName('user').setDescription('Discord user ID (15–22 digits)').setRequired(true))
+    .addStringOption(o => o.setName('reason').setDescription('Reason'))
+    .setDefaultMemberPermissions(PermissionFlagsBits.BanMembers),
   new SlashCommandBuilder().setName('mute').setDescription('Mute a member')
     .addUserOption(o => o.setName('user').setDescription('Target').setRequired(true))
     .addStringOption(o => o.setName('duration').setDescription('e.g. 30m, 1h 30m, 1d, 3mo. Omit for permanent.'))
@@ -124,7 +128,7 @@ async function slashHelp(i) {
       { name: '🤖  General',      value: '`/ping` `/help` `/stats` `/avatar` `/purge`', inline: false },
       { name: '🎮  Graal Events', value: '`/subscribe` `/unsubscribe` `/subscriptions`', inline: false },
       { name: '🔗  LinkGuard',    value: '`/linkguard action:<status|on|off|logchannel|modchannel|muteduration>`', inline: false },
-      { name: '🛡️  Moderation',  value: '`/kick` `/ban` `/mute` `/unmute` `/mutes`', inline: false },
+      { name: '🛡️  Moderation',  value: '`/kick` `/ban` `/unban` `/mute` `/unmute` `/mutes`', inline: false },
       { name: '🔧  Owner',        value: '`/logs`', inline: false },
     ],
     footer: { text: 'AbsoluteRicky Bot' },
@@ -308,6 +312,26 @@ async function slashBan(i) {
   }
   addLog('mod', { action: 'ban', moderator: i.user.tag, moderatorId: i.user.id, target: label, targetId: user.id, reason, guild: i.guild.name, guildId: i.guild.id });
   return i.reply(`✅ **${label}** has been banned. Reason: ${reason}`);
+}
+
+async function slashUnban(i) {
+  const input = (i.options.getString('user') || '').trim();
+  const mention = /^<@!?(\d{15,22})>$/.exec(input);
+  const id = mention ? mention[1] : (/^\d{15,22}$/.test(input) ? input : null);
+  if (!id) return i.reply({ content: '❌ Invalid Discord ID. Paste the user ID (15–22 digits).', ...EPHEMERAL });
+  await i.deferReply();
+  const reason = i.options.getString('reason') || 'No reason provided';
+  let user = null;
+  try { user = await i.client.users.fetch(id); } catch { /* ID desconocido */ }
+  const label = targetLabel({ user, id });
+  try {
+    await i.guild.bans.remove(id, reason);
+  } catch (err) {
+    if (err.code === 10026) return i.editReply(`⚠️ **${label}** is not banned in this server.`);
+    return i.editReply(`❌ Failed to unban **${label}**: ${err.message}`);
+  }
+  addLog('mod', { action: 'unban', moderator: i.user.tag, moderatorId: i.user.id, target: label, targetId: id, reason, guild: i.guild.name, guildId: i.guild.id });
+  return i.editReply(`🔓 **${label}** has been unbanned. Reason: ${reason}`);
 }
 
 async function slashMute(i) {
@@ -503,6 +527,7 @@ async function handleSlashCommand(interaction) {
       case 'subscriptions': return slashSubscriptions(interaction);
       case 'kick':          return slashKick(interaction);
       case 'ban':           return slashBan(interaction);
+      case 'unban':         return slashUnban(interaction);
       case 'mute':          return slashMute(interaction);
       case 'unmute':        return slashUnmute(interaction);
       case 'mutes':         return slashMutes(interaction);
