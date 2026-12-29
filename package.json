@@ -1,6 +1,6 @@
 {
   "name": "bot-receptor",
-  "version": "1.7.7",
+  "version": "1.7.8",
   "main": "index.js",
   "scripts": {
     "test": "echo \"Error: no test specified\" && exit 1"
@@ -14,6 +14,7 @@
     "better-sqlite3": "^12.11.1",
     "discord.js": "^14.25.1",
     "dotenv": "^17.3.1",
-    "express": "^5.2.1"
+    "express": "^5.2.1",
+    "sharp": "^0.35.6"
   }
 }

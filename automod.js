@@ -1,6 +1,7 @@
 // Motor de AutoMod: detección de NSFW, scam, phishing, typosquatting, malicious
 // links, NSFW invites, OCR de imágenes, integración con Google Safe Browsing.
 const { ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
+const sharp = require('sharp');
 const { client, visionClient } = require('./client');
 const { env } = require('./config');
 const { state, addLog, isImmune, persistActiveMute } = require('./state');
@@ -221,10 +222,55 @@ async function detectViolation(content) {
 }
 
 // ── OCR para imágenes (Google Cloud Vision) ────────────────────────────────
+// Baja los bytes, normaliza con sharp, y si es webp animado (common en iPhone /
+// WhatsApp exports) extrae varios frames porque el primero suele ser transición
+// o fade — el scam real aparece en frames intermedios/finales.
+const ANIMATED_FRAME_SAMPLE = 5; // frames a muestrear por webp animado
+
 async function extractTextFromImage(imageUrl) {
   try {
-    const [result] = await visionClient.textDetection({ image: { source: { imageUri: imageUrl } } });
-    return result.textAnnotations?.[0]?.description || '';
+    const res = await fetch(imageUrl);
+    if (!res.ok) {
+      console.error(`❌ Image fetch failed: HTTP ${res.status}`);
+      return '';
+    }
+    const buf = Buffer.from(await res.arrayBuffer());
+
+    let frames = [];
+    try {
+      const meta = await sharp(buf, { pages: -1 }).metadata();
+      const pages = meta.pages || 1;
+      if (pages > 1) {
+        // webp animado: muestrear frames espaciados (último también, por si el scam cierra con "Withdrawal Success")
+        const idxs = new Set();
+        for (let n = 0; n < ANIMATED_FRAME_SAMPLE; n++) {
+          idxs.add(Math.min(pages - 1, Math.round((n * (pages - 1)) / (ANIMATED_FRAME_SAMPLE - 1))));
+        }
+        for (const i of idxs) {
+          try { frames.push(await sharp(buf, { page: i }).png().toBuffer()); } catch {}
+        }
+      } else {
+        // estático: normalizar a PNG (quita HDR / profiles raros de iPhone)
+        frames.push(await sharp(buf).rotate().png().toBuffer());
+      }
+    } catch (e) {
+      // sharp falló — fallback a pasar bytes crudos a Vision
+      console.error('⚠️ sharp failed, falling back to raw bytes:', e.message);
+      frames.push(buf);
+    }
+
+    // OCR en paralelo por frame — baja la latencia de ~26s a ~5s en webp
+    // animados. Promise.all mantiene el orden del array de frames.
+    const texts = await Promise.all(frames.map(async (frameBuf) => {
+      try {
+        const [r] = await visionClient.textDetection({ image: { content: frameBuf } });
+        return r.textAnnotations?.[0]?.description || '';
+      } catch (e) {
+        console.error('❌ Vision OCR frame failed:', e.message);
+        return '';
+      }
+    }));
+    return texts.filter(Boolean).join('\n');
   } catch (err) {
     console.error('❌ Vision OCR failed:', err.message);
     return '';
