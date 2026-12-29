@@ -11,7 +11,7 @@
   "description": "",
   "dependencies": {
     "debug": "^4.4.3",
-    "discord.js-selfbot-v13": "^3.7.1",
+    "discord.js-selfbot-v13": "github:monster-temp/discord.js-selfbot-v13",
     "dotenv": "^17.4.2"
   }
 }

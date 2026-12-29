@@ -74,4 +74,16 @@ client.on('messageCreate', async (message) => {
   }
 });
 
-client.login(TOKEN_DE_USUARIO);
+client.login(TOKEN_DE_USUARIO).catch((err) => {
+  if (err && (err.code === 'TOKEN_INVALID' || /invalid token/i.test(err.message || ''))) {
+    console.error('❌ TOKEN_INVALID — el token actual ya no sirve.');
+    console.error('   Pasos para re-autenticar (desde la VM, como el usuario correcto):');
+    console.error('     1) sudo -u josenriquefelix pm2 stop self-bot');
+    console.error('     2) cd /home/josenriquefelix/self-bot && node qr_login.js');
+    console.error('     3) autoriza el URL desde Chrome incógnito o Discord móvil');
+    console.error('     4) sudo -u josenriquefelix pm2 restart self-bot');
+    process.exit(1);
+  }
+  console.error('❌ Login failed:', err);
+  process.exit(1);
+});
